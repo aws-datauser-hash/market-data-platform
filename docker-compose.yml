@@ -1,0 +1,35 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: marketdata
+      POSTGRES_PASSWORD: marketdata
+      POSTGRES_DB: marketdata
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # The API waits on this rather than racing the database at start-up.
+      test: ["CMD-SHELL", "pg_isready -U marketdata -d marketdata"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MARKETDATA_DATABASE_URL: postgresql+asyncpg://marketdata:marketdata@postgres:5432/marketdata
+      MARKETDATA_DB_POOL_SIZE: "10"
+      MARKETDATA_SCRAPER_MAX_WORKERS: "8"
+    ports:
+      - "8000:8000"
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn marketdata.api.main:app --host 0.0.0.0 --port 8000"
+
+volumes:
+  pgdata:
