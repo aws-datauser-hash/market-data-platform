@@ -25,6 +25,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.types import TypeDecorator
 
 
 def utcnow() -> datetime:
@@ -35,6 +36,39 @@ def utcnow() -> datetime:
     one loses the offset. Everything in this codebase is aware and in UTC.
     """
     return datetime.now(UTC)
+
+
+class UtcDateTime(TypeDecorator):
+    """A ``DateTime`` that is always timezone-aware and always UTC.
+
+    PostgreSQL round-trips ``TIMESTAMPTZ`` correctly on its own, but SQLite has no
+    timezone-aware type and hands back a naive datetime. Comparing one of those against
+    an aware datetime raises ``TypeError``, so the same code passes on Postgres and
+    fails on SQLite - exactly the sort of difference that surfaces in CI rather than in
+    development.
+
+    Normalising in one place means the rest of the codebase can assume every datetime it
+    reads is aware, whichever backend is underneath.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: object) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            # A naive value on the way in is assumed to be UTC rather than rejected;
+            # rejecting would break on any caller that used datetime.utcnow().
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+
+    def process_result_value(self, value: datetime | None, dialect: object) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
 
 
 class Base(DeclarativeBase):
@@ -69,10 +103,10 @@ class Instrument(Base):
     sector: Mapped[str | None] = mapped_column(String(128), index=True)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        UtcDateTime, server_default=func.now(), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=utcnow, nullable=False
+        UtcDateTime, server_default=func.now(), onupdate=utcnow, nullable=False
     )
 
     prices: Mapped[list[PriceBar]] = relationship(
@@ -118,7 +152,7 @@ class PriceBar(Base):
     instrument_id: Mapped[int] = mapped_column(
         ForeignKey("instruments.id", ondelete="CASCADE"), nullable=False
     )
-    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ts: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     open: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     high: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     low: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
@@ -126,7 +160,7 @@ class PriceBar(Base):
     volume: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     source: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        UtcDateTime, server_default=func.now(), nullable=False
     )
 
     instrument: Mapped[Instrument] = relationship(back_populates="prices", lazy="raise")
@@ -147,9 +181,9 @@ class ScrapeRun(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     source: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     started_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
+        UtcDateTime, default=utcnow, nullable=False
     )
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     status: Mapped[str] = mapped_column(String(16), default="running", nullable=False)
     symbols_requested: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     symbols_succeeded: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -166,4 +200,4 @@ class ScrapeRun(Base):
         return f"<ScrapeRun {self.source} {self.status} bars={self.bars_written}>"
 
 
-__all__ = ["Base", "Instrument", "PriceBar", "ScrapeRun", "utcnow"]
+__all__ = ["Base", "Instrument", "PriceBar", "ScrapeRun", "UtcDateTime", "utcnow"]

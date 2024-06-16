@@ -105,6 +105,11 @@ triggers a refresh — which in async code means IO from attribute access, and a
 that cannot be awaited should fail loudly at development time, not mysteriously in
 production.
 
+**A `UtcDateTime` type decorator normalises every timestamp.** PostgreSQL round-trips
+`TIMESTAMPTZ` correctly, but SQLite has no timezone-aware type and hands back a naive
+datetime — which raises `TypeError` the moment it meets an aware one. Normalising in one
+place means the rest of the codebase can assume every datetime it reads is aware.
+
 **Statistics return `None`, never `NaN`.** `NaN` serialises as the bare literal `NaN`,
 which is not valid JSON and breaks strict client parsers.
 
